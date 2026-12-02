@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Austins Bridge</title>
+<meta name="description" content="River Dart water level at Austins Bridge, from Environment Agency data.">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Austins Bridge">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23257de0'/%3E%3Cpath d='M4 20c4-4 8 4 12 0s8 4 12 0' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js"
+        integrity="sha384-wFIO1nJgUOP2XDesMi2Xqyej8+jLnzOfBrJbdvz7Pp+UI88xOiL08fKFupi2KqR0"
+        crossorigin="anonymous"></script>
+<style>
+  :root {
+    --surface: #ffffff;
+    --surface-2: #f4f4f4;
+    --border: #e2e2e2;
+    --text: #191919;
+    --text-2: #666666;
+    --grid: #ececec;
+    --series: #257de0;
+    --ok: #0a7d1d;
+    --bad: #c42f30;
+    --warn: #8a5a00;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #191919;
+      --surface-2: #232323;
+      --border: #333333;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --grid: #2c2c2c;
+      --series: #338ced;
+      --ok: #3cc455;
+      --bad: #eb6263;
+      --warn: #f2b84b;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--surface); color: var(--text); }
+  body {
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+             max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    max-width: 760px;
+    margin: 0 auto;
+    -webkit-text-size-adjust: 100%;
+  }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 1.25rem; margin: 0; font-weight: 650; }
+  .sub { color: var(--text-2); font-size: .85rem; margin: 2px 0 0; }
+  button {
+    font: inherit; color: var(--text); background: var(--surface-2);
+    border: 1px solid var(--border); border-radius: 10px;
+    min-height: 44px; padding: 0 16px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:disabled { opacity: .55; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+  #refresh { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+  #refresh svg { width: 18px; height: 18px; }
+  .spinning svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .latest { margin: 18px 0 6px; }
+  .latest .value { font-size: 3rem; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .latest .value small { font-size: 1.25rem; font-weight: 500; color: var(--text-2); margin-left: 4px; }
+  .latest .time { color: var(--text-2); margin-top: 6px; font-size: .95rem; }
+  .latest .stale { color: var(--warn); }
+
+  .ranges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+            background: var(--surface-2); border: 1px solid var(--border);
+            border-radius: 12px; padding: 4px; margin: 14px 0 8px; }
+  .ranges button { border: 0; background: transparent; min-height: 38px; border-radius: 8px; color: var(--text-2); }
+  .ranges button[aria-pressed="true"] { background: var(--surface); color: var(--text); font-weight: 600;
+                                         box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+
+  .chart-wrap { position: relative; height: min(56vh, 420px); min-height: 260px; touch-action: pan-y; }
+  .chart-wrap canvas { display: block; }
+  .empty[hidden] { display: none; }
+  .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+           color: var(--text-2); text-align: center; padding: 24px; }
+  .hint { color: var(--text-2); font-size: .8rem; margin: 6px 0 0; }
+
+  .status { margin: 16px 0 0; padding: 0; list-style: none; font-size: .85rem;
+            border-top: 1px solid var(--border); }
+  .status li { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .status .icon { flex: none; width: 1.2em; text-align: center; font-weight: 700; }
+  .status .ok .icon { color: var(--ok); }
+  .status .bad .icon { color: var(--bad); }
+  .status .pending .icon { color: var(--text-2); }
+  .status .name { font-weight: 600; }
+  .status .detail { color: var(--text-2); }
+  .banner { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; font-size: .9rem;
+            border: 1px solid var(--bad); }
+  .banner[hidden] { display: none; }
+
+  details { margin-top: 14px; font-size: .85rem; }
+  summary { cursor: pointer; color: var(--text-2); min-height: 32px; display: flex; align-items: center; }
+  .table-wrap { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 4px 10px; border-bottom: 1px solid var(--grid); }
+  th { position: sticky; top: 0; background: var(--surface-2); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  td.missing { color: var(--text-2); font-style: italic; }
+
+  footer { margin-top: 20px; color: var(--text-2); font-size: .8rem; }
+  footer p { margin: 6px 0; }
+  a { color: var(--series); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Austins Bridge</h1>
+    <p class="sub">River Dart water level</p>
+  </div>
+  <button id="refresh" type="button" aria-label="Refresh data">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+    <span>Refresh</span>
+  </button>
+</header>
+
+<section class="latest" aria-live="polite">
+  <div class="value" id="latest-value">–<small>m</small></div>
+  <div class="time" id="latest-time">Loading…</div>
+</section>
+
+<div class="ranges" role="group" aria-label="Time range">
+  <button type="button" data-hours="24" aria-pressed="true">24 hours</button>
+  <button type="button" data-hours="168" aria-pressed="false">7 days</button>
+  <button type="button" data-hours="720" aria-pressed="false">30 days</button>
+</div>
+
+<div class="chart-wrap">
+  <canvas id="chart" role="img" aria-label="Line chart of river level in metres over time"></canvas>
+  <div class="empty" id="empty" hidden></div>
+</div>
+<p class="hint">Touch or drag across the chart to inspect a reading. Gaps in the line are missing readings.</p>
+
+<div class="banner" id="banner" role="alert" hidden></div>
+<ul class="status" id="status" aria-label="Data feed status"></ul>
+
+<details id="table-details">
+  <summary>Show readings as a table</summary>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Time (UK)</th><th class="num">Level (m)</th><th>Source</th></tr></thead>
+    <tbody id="table-body"></tbody>
+  </table></div>
+</details>
+
+<footer>
+  <p>Contains <a href="https://environment.data.gov.uk/" rel="noopener">Environment Agency</a> data licensed under the
+     <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/" rel="noopener">Open Government Licence v3.0</a>.
+     Sources: Real-time flood-monitoring API (station 46122) and Hydrology API (Austins Bridge, 15-minute level).</p>
+  <p>Readings are provisional and may be unchecked. Not for safety-critical use. For flood warnings see
+     <a href="https://check-for-flooding.service.gov.uk/station/3216" rel="noopener">Check for flooding</a>.</p>
+</footer>
+
+<script>
+"use strict";
+
+// ---------- Configuration ----------
+const FLOOD_MEASURE = "https://environment.data.gov.uk/flood-monitoring/id/measures/46122-level-stage-i-15_min-m/readings";
+const HYDRO_MEASURE = "https://environment.data.gov.uk/hydrology/id/measures/fd8ea26c-8052-48c5-a1bb-bbd5ebbbb3d3-level-i-900-m-qualified/readings.json";
+const STEP = 15 * 60 * 1000;            // native 15-minute interval
+const WINDOW = 30 * 24 * 60 * 60 * 1000; // rolling 30-day window
+const TZ = "Europe/London";
+const FETCH_TIMEOUT = 30000;
+
+const FEEDS = {
+  flood: { name: "Real-time flood monitoring", short: "Flood" },
+  hydro: { name: "Hydrology (15-minute)", short: "Hydrology" },
+};
+
+// ---------- State ----------
+// store: epoch ms -> { flood?: number, hydro?: number }
+const store = new Map();
+const feedState = {
+  flood: { status: "pending", error: null, count: 0, latest: null },
+  hydro: { status: "pending", error: null, count: 0, latest: null },
+};
+let rangeHours = 24;
+let chart = null;
+let loading = false;
+
+// ---------- UK time formatting ----------
+const fmtFull = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TZ, weekday: "short", day: "numeric", month: "short",
+  hour: "2-digit", minute: "2-digit", hour12: false, timeZoneName: "short",
+});
+const fmtTime = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false });
+const fmtDay = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, weekday: "short", day: "numeric" });
+const fmtDayMonth = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, day: "numeric", month: "short" });
+const fmtParts = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "numeric", day: "numeric", hourCycle: "h23" });
+
+function ukHourDay(ms) {
+  let hour = 0, day = 0;
+  for (const p of fmtParts.formatToParts(ms)) {
+    if (p.type === "hour") hour = +p.value % 24;
+    else if (p.type === "day") day = +p.value;
+  }
+  return { hour, day };
+}
+const fmtTable = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TZ, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZoneName: "short",
+});
+
+function ago(ms) {
+  const mins = Math.round((Date.now() - ms) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const h = Math.floor(mins / 60), m = mins % 60;
+  if (h < 48) return m ? `${h} h ${m} min ago` : `${h} h ago`;
+  return `${Math.round(h / 24)} days ago`;
+}
+
+// ---------- Fetching ----------
+async function getJSON(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: "application/json" }, cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("timed out");
+    // EA error responses (e.g. 503) carry no CORS header, so the browser reports them as a network failure.
+    if (e instanceof TypeError) throw new Error("service unreachable or temporarily down");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Both feeds report UTC. The flood feed includes "Z"; the Hydrology feed omits the zone.
+function parseUTC(s) {
+  if (typeof s !== "string") return NaN;
+  const iso = /([zZ]|[+-]\d\d:?\d\d)$/.test(s) ? s : s + "Z";
+  return Date.parse(iso);
+}
+
+function ingest(source, items) {
+  let n = 0, latest = null;
+  for (const it of items || []) {
+    const t = parseUTC(it.dateTime);
+    const v = typeof it.value === "number" ? it.value : parseFloat(it.value);
+    if (!Number.isFinite(t) || !Number.isFinite(v)) continue; // skip missing/null values
+    if (it.quality === "Missing" || it.quality === "Rejected") continue;
+    const slot = store.get(t) || {};
+    slot[source] = v;
+    store.set(t, slot);
+    n++;
+    if (latest === null || t > latest) latest = t;
+  }
+  return { n, latest };
+}
+
+async function getJSONRetry(url, tries = 2) {
+  for (let i = 1; ; i++) {
+    try { return await getJSON(url); }
+    catch (e) {
+      if (i >= tries) throw e;
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  }
+}
+
+async function loadFeed(key, url) {
+  feedState[key].status = "pending";
+  renderStatus();
+  try {
+    const data = await getJSONRetry(url);
+    if (!data || !Array.isArray(data.items)) throw new Error("unexpected response");
+    const { n, latest } = ingest(key, data.items);
+    feedState[key] = { status: "ok", error: null, count: n, latest };
+  } catch (e) {
+    feedState[key].status = "bad";
+    feedState[key].error = e.message || String(e);
+  }
+}
+
+function prune() {
+  const cutoff = Date.now() - WINDOW;
+  for (const t of store.keys()) if (t < cutoff) store.delete(t);
+}
+
+async function refresh() {
+  if (loading) return;
+  loading = true;
+  const btn = document.getElementById("refresh");
+  btn.disabled = true;
+  btn.classList.add("spinning");
+  renderAll();
+
+  // Ask for slightly more than 30 days so the window edge is filled; prune trims it.
+  const since = new Date(Date.now() - WINDOW - STEP).toISOString().replace(/\.\d+Z$/, "Z");
+  await Promise.all([
+    loadFeed("flood", `${FLOOD_MEASURE}?since=${encodeURIComponent(since)}&_sorted&_limit=10000`),
+    loadFeed("hydro", `${HYDRO_MEASURE}?min-dateTime=${encodeURIComponent(since)}&_limit=10000`),
+  ]);
+  prune();
+
+  loading = false;
+  btn.disabled = false;
+  btn.classList.remove("spinning");
+  renderAll();
+}
+
+// ---------- Merging ----------
+// One value per timestamp. Hydrology is the base record; the flood feed supplies anything
+// newer than Hydrology's latest reading, and fills any timestamps Hydrology lacks.
+function merged() {
+  const hydroLatest = feedState.hydro.latest ?? latestOf("hydro");
+  const out = [];
+  const keys = [...store.keys()].sort((a, b) => a - b);
+  for (const t of keys) {
+    const s = store.get(t);
+    let v, src;
+    if (s.flood !== undefined && (hydroLatest === null || t > hydroLatest || s.hydro === undefined)) {
+      v = s.flood; src = "flood";
+    } else if (s.hydro !== undefined) {
+      v = s.hydro; src = "hydro";
+    } else {
+      continue;
+    }
+    out.push({ t, v, src });
+  }
+  return out;
+}
+function latestOf(key) {
+  let m = null;
+  for (const [t, s] of store) if (s[key] !== undefined && (m === null || t > m)) m = t;
+  return m;
+}
+
+// Insert null points wherever the 15-minute sequence breaks, so Chart.js draws a gap.
+function withGaps(rows, from, to) {
+  const pts = [];
+  let prev = null;
+  for (const r of rows) {
+    if (r.t < from - STEP || r.t > to) continue;
+    if (prev !== null && r.t - prev > STEP * 1.5) pts.push({ x: prev + STEP, y: null });
+    pts.push({ x: r.t, y: r.v, src: r.src });
+    prev = r.t;
+  }
+  return pts;
+}
+
+// ---------- Rendering ----------
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function renderLatest(rows) {
+  const valEl = document.getElementById("latest-value");
+  const timeEl = document.getElementById("latest-time");
+  if (!rows.length) {
+    valEl.innerHTML = "–<small>m</small>";
+    timeEl.textContent = loading ? "Loading…" : "No readings available";
+    timeEl.className = "time";
+    return;
+  }
+  const last = rows[rows.length - 1];
+  valEl.textContent = last.v.toFixed(3);
+  const small = document.createElement("small");
+  small.textContent = "m";
+  valEl.appendChild(small);
+  const stale = Date.now() - last.t > 2 * 60 * 60 * 1000;
+  timeEl.className = "time" + (stale ? " stale" : "");
+  timeEl.textContent = `Observed ${fmtFull.format(last.t)} · ${ago(last.t)}` + (stale ? " (no recent readings)" : "");
+}
+
+function renderStatus() {
+  const ul = document.getElementById("status");
+  ul.replaceChildren();
+  for (const key of ["flood", "hydro"]) {
+    const f = feedState[key];
+    const li = document.createElement("li");
+    li.className = f.status;
+    const icon = document.createElement("span");
+    icon.className = "icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = f.status === "ok" ? "✓" : f.status === "bad" ? "✕" : "…";
+    const body = document.createElement("span");
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = FEEDS[key].name + ": ";
+    const detail = document.createElement("span");
+    detail.className = "detail";
+    if (f.status === "ok") {
+      detail.textContent = f.count
+        ? `${f.count.toLocaleString("en-GB")} readings, latest ${fmtFull.format(f.latest)}`
+        : "available, but returned no readings";
+    } else if (f.status === "bad") {
+      const held = latestOf(key);
+      detail.textContent = `unavailable (${f.error})` +
+        (held ? `. Showing earlier readings to ${fmtFull.format(held)}` : "");
+    } else {
+      detail.textContent = "loading…";
+    }
+    body.append(name, detail);
+    li.append(icon, body);
+    ul.append(li);
+  }
+
+  const banner = document.getElementById("banner");
+  const bad = ["flood", "hydro"].filter(k => feedState[k].status === "bad");
+  if (bad.length === 2) {
+    banner.hidden = false;
+    banner.textContent = store.size
+      ? "Both feeds failed to load. Showing readings already loaded earlier; tap Refresh to try again."
+      : "Both Environment Agency feeds failed to load. Tap Refresh to try again.";
+  } else if (bad.length === 1) {
+    const okKey = bad[0] === "flood" ? "hydro" : "flood";
+    banner.hidden = false;
+    banner.textContent = `${FEEDS[bad[0]].name} failed to load. Showing ${FEEDS[okKey].name.toLowerCase()} data` +
+      (bad[0] === "flood" ? ", which may lag behind the newest observations." : ".");
+  } else {
+    banner.hidden = true;
+  }
+}
+
+// UK-local tick positions: hour multiples for 24 h, midnights for 7/30 days.
+function ukTicks(min, max) {
+  const ticks = [];
+  const start = Math.ceil(min / 3600000) * 3600000;
+  let stepHours, dayEvery;
+  if (rangeHours <= 24) { stepHours = 3; }
+  else if (rangeHours <= 168) { dayEvery = 1; }
+  else { dayEvery = 5; }
+  for (let t = start; t <= max; t += 3600000) {
+    const { hour, day } = ukHourDay(t);
+    if (stepHours) { if (hour % stepHours === 0) ticks.push({ value: t }); }
+    else if (hour === 0 && (dayEvery === 1 || (day - 1) % dayEvery === 0)) ticks.push({ value: t });
+  }
+  return ticks;
+}
+function tickLabel(t) {
+  if (rangeHours <= 24) {
+    const { hour } = ukHourDay(t);
+    return hour === 0 ? fmtDay.format(t) : fmtTime.format(t);
+  }
+  return rangeHours <= 168 ? fmtDay.format(t) : fmtDayMonth.format(t);
+}
+
+const crosshair = {
+  id: "crosshair",
+  afterDatasetsDraw(c) {
+    const active = c.tooltip && c.tooltip.getActiveElements();
+    if (!active || !active.length) return;
+    const x = active[0].element.x;
+    const { top, bottom } = c.chartArea;
+    const ctx = c.ctx;
+    ctx.save();
+    ctx.strokeStyle = css("--text-2");
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+    ctx.stroke();
+    ctx.restore();
+  },
+};
+
+function renderChart(rows) {
+  const to = Date.now();
+  const from = to - rangeHours * 3600000;
+  const pts = withGaps(rows, from, to);
+  const visible = pts.filter(p => p.y !== null && p.x >= from);
+
+  const empty = document.getElementById("empty");
+  if (!visible.length) {
+    empty.hidden = false;
+    empty.textContent = loading ? "Loading readings…" : "No readings in this period.";
+  } else {
+    empty.hidden = true;
+  }
+
+  // Show a dot for an isolated reading (gap on both sides) so it isn't invisible.
+  const radius = pts.map((p, i) => {
+    if (p.y === null) return 0;
+    const before = i === 0 || pts[i - 1].y === null;
+    const after = i === pts.length - 1 || pts[i + 1].y === null;
+    return before && after ? 2.5 : 0;
+  });
+
+  const series = css("--series"), text2 = css("--text-2"), grid = css("--grid"), surface = css("--surface");
+
+  const ds = {
+    data: pts,
+    parsing: false,
+    borderColor: series,
+    backgroundColor: series,
+    borderWidth: 2,
+    pointRadius: radius,
+    pointHoverRadius: 5,
+    pointHoverBorderWidth: 2,
+    pointHoverBorderColor: surface,
+    pointHitRadius: 0,
+    tension: 0,
+    spanGaps: false,
+  };
+
+  if (!chart) {
+    chart = new Chart(document.getElementById("chart"), {
+      type: "line",
+      data: { datasets: [ds] },
+      plugins: [crosshair],
+      options: {
+        animation: false,
+        maintainAspectRatio: false,
+        normalized: true,
+        interaction: { mode: "nearest", axis: "x", intersect: false },
+        layout: { padding: { top: 6, right: 4 } },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            displayColors: false,
+            backgroundColor: css("--text"),
+            titleColor: surface, bodyColor: surface,
+            padding: 10, caretPadding: 8,
+            titleFont: { weight: "normal", size: 12 },
+            bodyFont: { weight: "bold", size: 15 },
+            footerFont: { weight: "normal", size: 11 },
+            footerColor: surface,
+            filter: item => item.raw && item.raw.y !== null,
+            callbacks: {
+              title: items => items.length ? fmtFull.format(items[0].raw.x) : "",
+              label: item => `${item.raw.y.toFixed(3)} m`,
+              footer: items => items.length ? `Source: ${FEEDS[items[0].raw.src]?.short ?? "–"}` : "",
+            },
+          },
+        },
+        scales: {
+          x: {
+            type: "linear",
+            min: from, max: to,
+            grid: { color: grid, drawTicks: false },
+            border: { display: false },
+            afterBuildTicks: axis => { axis.ticks = ukTicks(axis.min, axis.max); },
+            ticks: { color: text2, maxRotation: 0, autoSkip: true, autoSkipPadding: 12, padding: 6,
+                     callback: v => tickLabel(v), font: { size: 11 } },
+          },
+          y: {
+            grace: "8%",
+            title: { display: true, text: "Level (m)", color: text2, font: { size: 11 } },
+            grid: { color: grid, drawTicks: false },
+            border: { display: false },
+            ticks: { color: text2, padding: 6, font: { size: 11 }, callback: v => v.toFixed(2) },
+          },
+        },
+      },
+    });
+    // Clear the inspector when the finger lifts or the pointer leaves.
+    const clear = () => { chart.tooltip.setActiveElements([], { x: 0, y: 0 }); chart.setActiveElements([]); chart.update("none"); };
+    chart.canvas.addEventListener("pointerleave", clear);
+  } else {
+    chart.data.datasets[0] = ds;
+    const o = chart.options;
+    o.scales.x.min = from; o.scales.x.max = to;
+    o.scales.x.grid.color = grid; o.scales.y.grid.color = grid;
+    o.scales.x.ticks.color = text2; o.scales.y.ticks.color = text2; o.scales.y.title.color = text2;
+    o.plugins.tooltip.backgroundColor = css("--text");
+    o.plugins.tooltip.titleColor = surface; o.plugins.tooltip.bodyColor = surface; o.plugins.tooltip.footerColor = surface;
+    chart.update("none");
+  }
+}
+
+function renderTable(rows) {
+  const det = document.getElementById("table-details");
+  if (!det.open) return;
+  const to = Date.now(), from = to - rangeHours * 3600000;
+  const pts = withGaps(rows, from, to).filter(p => p.x >= from).reverse();
+  const tbody = document.getElementById("table-body");
+  const frag = document.createDocumentFragment();
+  for (const p of pts) {
+    const tr = document.createElement("tr");
+    const a = document.createElement("td"); a.textContent = fmtTable.format(p.x);
+    const b = document.createElement("td"); b.className = "num";
+    const c = document.createElement("td");
+    if (p.y === null) { b.textContent = "missing"; b.classList.add("missing"); c.textContent = "–"; }
+    else { b.textContent = p.y.toFixed(3); c.textContent = FEEDS[p.src].short; }
+    tr.append(a, b, c);
+    frag.append(tr);
+  }
+  tbody.replaceChildren(frag);
+}
+
+function renderAll() {
+  const rows = merged();
+  renderLatest(rows);
+  renderStatus();
+  renderChart(rows);
+  renderTable(rows);
+}
+
+// ---------- Wiring ----------
+document.getElementById("refresh").addEventListener("click", refresh);
+document.querySelectorAll(".ranges button").forEach(b => {
+  b.addEventListener("click", () => {
+    rangeHours = +b.dataset.hours;
+    document.querySelectorAll(".ranges button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    renderAll();
+  });
+});
+document.getElementById("table-details").addEventListener("toggle", () => renderTable(merged()));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (chart) renderAll(); });
+
+if (typeof Chart === "undefined") {
+  document.getElementById("latest-time").textContent = "Couldn't load the chart library. Check your connection and reload.";
+} else {
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  refresh();
+}
+</script>
+</body>
+</html>
