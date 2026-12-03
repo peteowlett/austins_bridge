@@ -172,6 +172,9 @@ const STEP = 15 * 60 * 1000;            // native 15-minute interval
 const WINDOW = 30 * 24 * 60 * 60 * 1000; // rolling 30-day window
 const TZ = "Europe/London";
 const FETCH_TIMEOUT = 30000;
+const CACHE_KEY = "austins-bridge-cache-v1";
+const OVERLAP = 6 * 60 * 60 * 1000;           // re-request recent hours to pick up late or revised readings
+const FULL_RESYNC = 7 * 24 * 60 * 60 * 1000;  // re-download the full 30 days once a week
 
 const FEEDS = {
   flood: { name: "Real-time flood monitoring", short: "Flood" },
@@ -182,8 +185,8 @@ const FEEDS = {
 // store: epoch ms -> { flood?: number, hydro?: number }
 const store = new Map();
 const feedState = {
-  flood: { status: "pending", error: null, count: 0, latest: null },
-  hydro: { status: "pending", error: null, count: 0, latest: null },
+  flood: { status: "pending", error: null, fresh: 0, lastFull: 0 },
+  hydro: { status: "pending", error: null, fresh: 0, lastFull: 0 },
 };
 let rangeHours = 24;
 let chart = null;
@@ -271,18 +274,71 @@ async function getJSONRetry(url, tries = 2) {
   }
 }
 
-async function loadFeed(key, url) {
-  feedState[key].status = "pending";
+async function loadFeed(key, url, full) {
+  const f = feedState[key];
+  f.status = "pending";
   renderStatus();
   try {
     const data = await getJSONRetry(url);
     if (!data || !Array.isArray(data.items)) throw new Error("unexpected response");
-    const { n, latest } = ingest(key, data.items);
-    feedState[key] = { status: "ok", error: null, count: n, latest };
+    f.fresh = ingest(key, data.items).n;
+    f.status = "ok";
+    f.error = null;
+    if (full) f.lastFull = Date.now();
   } catch (e) {
-    feedState[key].status = "bad";
-    feedState[key].error = e.message || String(e);
+    f.status = "bad";
+    f.error = e.message || String(e);
   }
+  renderAll(); // show each feed's result as soon as it arrives, without waiting for the other
+}
+
+// ---------- Browser cache ----------
+// Stored as compact rows [epochMs, floodValue|null, hydroValue|null].
+function loadCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
+    if (!c || !Array.isArray(c.rows)) return false;
+    for (const [t, fl, hy] of c.rows) {
+      if (!Number.isFinite(t)) continue;
+      const slot = {};
+      if (Number.isFinite(fl)) slot.flood = fl;
+      if (Number.isFinite(hy)) slot.hydro = hy;
+      store.set(t, slot);
+    }
+    for (const key of ["flood", "hydro"]) feedState[key].lastFull = (c.lastFull && c.lastFull[key]) || 0;
+    prune();
+    return store.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+function saveCache() {
+  try {
+    const rows = [...store].map(([t, s]) => [t, s.flood ?? null, s.hydro ?? null]);
+    localStorage.setItem(CACHE_KEY, JSON.stringify({
+      v: 1, saved: Date.now(), rows,
+      lastFull: { flood: feedState.flood.lastFull, hydro: feedState.hydro.lastFull },
+    }));
+  } catch {
+    // Storage full or disabled (e.g. some private-browsing modes): carry on without a cache.
+  }
+}
+
+// Where to start each feed's request: just before its newest cached reading,
+// or the full 30 days when there's nothing cached or the weekly re-sync is due.
+function startFor(key) {
+  const now = Date.now();
+  const windowStart = now - WINDOW - STEP;
+  const latest = latestOf(key);
+  const full = latest === null || now - feedState[key].lastFull > FULL_RESYNC;
+  const t = full ? windowStart : Math.max(windowStart, latest - OVERLAP);
+  return { since: new Date(t).toISOString().replace(/\.\d+Z$/, "Z"), full };
+}
+function countOf(key) {
+  let n = 0;
+  for (const s of store.values()) if (s[key] !== undefined) n++;
+  return n;
 }
 
 function prune() {
@@ -298,13 +354,13 @@ async function refresh() {
   btn.classList.add("spinning");
   renderAll();
 
-  // Ask for slightly more than 30 days so the window edge is filled; prune trims it.
-  const since = new Date(Date.now() - WINDOW - STEP).toISOString().replace(/\.\d+Z$/, "Z");
+  const fl = startFor("flood"), hy = startFor("hydro");
   await Promise.all([
-    loadFeed("flood", `${FLOOD_MEASURE}?since=${encodeURIComponent(since)}&_sorted&_limit=10000`),
-    loadFeed("hydro", `${HYDRO_MEASURE}?min-dateTime=${encodeURIComponent(since)}&_limit=10000`),
+    loadFeed("flood", `${FLOOD_MEASURE}?since=${encodeURIComponent(fl.since)}&_sorted&_limit=10000`, fl.full),
+    loadFeed("hydro", `${HYDRO_MEASURE}?min-dateTime=${encodeURIComponent(hy.since)}&_limit=10000`, hy.full),
   ]);
   prune();
+  saveCache();
 
   loading = false;
   btn.disabled = false;
@@ -316,7 +372,7 @@ async function refresh() {
 // One value per timestamp. Hydrology is the base record; the flood feed supplies anything
 // newer than Hydrology's latest reading, and fills any timestamps Hydrology lacks.
 function merged() {
-  const hydroLatest = feedState.hydro.latest ?? latestOf("hydro");
+  const hydroLatest = latestOf("hydro");
   const out = [];
   const keys = [...store.keys()].sort((a, b) => a - b);
   for (const t of keys) {
@@ -391,16 +447,17 @@ function renderStatus() {
     name.textContent = FEEDS[key].name + ": ";
     const detail = document.createElement("span");
     detail.className = "detail";
+    const held = latestOf(key);
+    const heldText = held ? `${countOf(key).toLocaleString("en-GB")} readings, latest ${fmtFull.format(held)}` : "";
     if (f.status === "ok") {
-      detail.textContent = f.count
-        ? `${f.count.toLocaleString("en-GB")} readings, latest ${fmtFull.format(f.latest)}`
+      detail.textContent = held
+        ? `${heldText} (${f.fresh.toLocaleString("en-GB")} fetched just now)`
         : "available, but returned no readings";
     } else if (f.status === "bad") {
-      const held = latestOf(key);
       detail.textContent = `unavailable (${f.error})` +
-        (held ? `. Showing earlier readings to ${fmtFull.format(held)}` : "");
+        (held ? `. Showing saved readings to ${fmtFull.format(held)}` : "");
     } else {
-      detail.textContent = "loading…";
+      detail.textContent = held ? `${heldText} saved; checking for new readings…` : "loading…";
     }
     body.append(name, detail);
     li.append(icon, body);
@@ -412,7 +469,7 @@ function renderStatus() {
   if (bad.length === 2) {
     banner.hidden = false;
     banner.textContent = store.size
-      ? "Both feeds failed to load. Showing readings already loaded earlier; tap Refresh to try again."
+      ? "Both feeds failed to load. Showing readings saved earlier; tap Refresh to try again."
       : "Both Environment Agency feeds failed to load. Tap Refresh to try again.";
   } else if (bad.length === 1) {
     const okKey = bad[0] === "flood" ? "hydro" : "flood";
@@ -615,6 +672,7 @@ if (typeof Chart === "undefined") {
   document.getElementById("latest-time").textContent = "Couldn't load the chart library. Check your connection and reload.";
 } else {
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  loadCache();   // draw saved readings straight away; refresh() then fetches only what's new
   refresh();
 }
 </script>
